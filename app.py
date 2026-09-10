@@ -5,6 +5,7 @@ os.environ["GDK_DPI_SCALE"] = "1.0"
 os.environ["GDK_SCALE"] = "1"
 
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -18,7 +19,18 @@ pillow_heif.register_heif_opener()  # type: ignore
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
-FONT_FAMILY = "Noto Sans CJK JP"
+FONT_FAMILY = "Noto Sans CJK JP" if sys.platform != "win32" else "Yu Gothic UI"
+
+class FontManager:
+    """アプリ全体で統一して利用するフォント定義"""
+    @classmethod
+    def init_fonts(cls):
+        cls.TITLE = ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold")
+        cls.SUBTITLE = ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold")
+        cls.BODY = ctk.CTkFont(family=FONT_FAMILY, size=12)
+        cls.BODY_BOLD = ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold")
+        cls.SMALL = ctk.CTkFont(family=FONT_FAMILY, size=11)
+        cls.BUTTON = ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold")
 
 class QualityTestDialog(ctk.CTkToplevel):
     def __init__(self, parent, target_file):
@@ -41,13 +53,13 @@ class QualityTestDialog(ctk.CTkToplevel):
     def create_layout(self):
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", padx=15, pady=10)
-        ctk.CTkLabel(top, text="画質レベルを切り替えて容量と劣化度合いを比較できます", font=(FONT_FAMILY, 12)).pack(side="left")
+        ctk.CTkLabel(top, text="画質レベルを切り替えて容量と劣化度合いを比較できます", font=FontManager.BODY).pack(side="left")
 
-        self.seg_btn = ctk.CTkSegmentedButton(top, values=[f"Q{q}" for q in self.test_qualities], command=self.on_quality_change)
+        self.seg_btn = ctk.CTkSegmentedButton(top, values=[f"Q{q}" for q in self.test_qualities], font=FontManager.BODY_BOLD, command=self.on_quality_change)
         self.seg_btn.set("Q85")
         self.seg_btn.pack(side="right")
 
-        self.lbl_info = ctk.CTkLabel(self, text="テスト変換中...", font=(FONT_FAMILY, 13, "bold"), text_color="#29b6f6")
+        self.lbl_info = ctk.CTkLabel(self, text="テスト変換中...", font=FontManager.SUBTITLE, text_color="#29b6f6")
         self.lbl_info.pack(pady=(0, 5))
 
         view_container = ctk.CTkFrame(self, fg_color="transparent")
@@ -55,20 +67,20 @@ class QualityTestDialog(ctk.CTkToplevel):
 
         v_left = ctk.CTkFrame(view_container)
         v_left.pack(side="left", fill="both", expand=True, padx=(0, 4))
-        ctk.CTkLabel(v_left, text="元画像", font=(FONT_FAMILY, 12, "bold")).pack(pady=4)
+        ctk.CTkLabel(v_left, text="元画像", font=FontManager.BODY_BOLD).pack(pady=4)
         self.canvas_l = tk.Canvas(v_left, bg="#111111", highlightthickness=0)
         self.canvas_l.pack(fill="both", expand=True, padx=5, pady=5)
 
         v_right = ctk.CTkFrame(view_container)
         v_right.pack(side="right", fill="both", expand=True, padx=(4, 0))
-        self.lbl_r_title = ctk.CTkLabel(v_right, text="HEIC (テスト)", font=(FONT_FAMILY, 12, "bold"))
+        self.lbl_r_title = ctk.CTkLabel(v_right, text="HEIC (テスト)", font=FontManager.BODY_BOLD)
         self.lbl_r_title.pack(pady=4)
         self.canvas_r = tk.Canvas(v_right, bg="#111111", highlightthickness=0)
         self.canvas_r.pack(fill="both", expand=True, padx=5, pady=5)
 
         bottom = ctk.CTkFrame(self, height=45, fg_color="transparent")
         bottom.pack(fill="x", padx=15, pady=10)
-        ctk.CTkButton(bottom, text="この画質を採用して閉じる", font=(FONT_FAMILY, 12, "bold"), fg_color="#2e7d32", command=self.apply_and_close).pack(side="right")
+        ctk.CTkButton(bottom, text="この画質を採用して閉じる", font=FontManager.BUTTON, fg_color="#2e7d32", command=self.apply_and_close).pack(side="right")
 
     def generate_test_samples(self):
         try:
@@ -83,7 +95,7 @@ class QualityTestDialog(ctk.CTkToplevel):
 
             for q in self.test_qualities:
                 temp_path = os.path.join(self.parent.target_dir, f".temp_test_q{q}.heic")
-                save_args = {"quality": q}
+                save_args = {"quality": q, "subsampling": "4:2:0"}
                 if exif: save_args["exif"] = exif
                 if icc: save_args["icc_profile"] = icc
                 orig_img.save(temp_path, "HEIF", **save_args)
@@ -148,23 +160,23 @@ class SettingsDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.parent = parent
         self.title("設定")
-        self.geometry("380x280")
+        self.geometry("400x300")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
 
-        ctk.CTkLabel(self, text="変換設定", font=(FONT_FAMILY, 15, "bold")).pack(anchor="w", padx=20, pady=(15, 10))
+        ctk.CTkLabel(self, text="変換設定", font=FontManager.TITLE).pack(anchor="w", padx=20, pady=(15, 10))
 
-        self.chk_exif = ctk.CTkCheckBox(self, text="Exifメタデータを保持する (日時/位置/端末等)", font=(FONT_FAMILY, 12), variable=parent.cfg_keep_exif)
+        self.chk_exif = ctk.CTkCheckBox(self, text="Exifメタデータを保持する (日時/位置/端末等)", font=FontManager.BODY, variable=parent.cfg_keep_exif)
         self.chk_exif.pack(anchor="w", padx=25, pady=8)
 
-        self.chk_icc = ctk.CTkCheckBox(self, text="カラープロファイル (ICC) を保持する", font=(FONT_FAMILY, 12), variable=parent.cfg_keep_icc)
+        self.chk_icc = ctk.CTkCheckBox(self, text="カラープロファイル (ICC) を保持する", font=FontManager.BODY, variable=parent.cfg_keep_icc)
         self.chk_icc.pack(anchor="w", padx=25, pady=8)
 
-        self.chk_overwrite = ctk.CTkCheckBox(self, text="既存の同名HEICファイルを上書きする", font=(FONT_FAMILY, 12), variable=parent.cfg_overwrite)
+        self.chk_overwrite = ctk.CTkCheckBox(self, text="既存の同名HEICファイルを上書きする", font=FontManager.BODY, variable=parent.cfg_overwrite)
         self.chk_overwrite.pack(anchor="w", padx=25, pady=8)
 
-        btn_close = ctk.CTkButton(self, text="閉じる", width=100, font=(FONT_FAMILY, 12, "bold"), command=self.destroy)
+        btn_close = ctk.CTkButton(self, text="閉じる", width=100, font=FontManager.BUTTON, command=self.destroy)
         btn_close.pack(pady=20)
 
 class ModernHeicApp(ctk.CTk):
@@ -178,6 +190,9 @@ class ModernHeicApp(ctk.CTk):
             self.tk.call('tk', 'scaling', 1.25)
         except Exception:
             pass
+
+        self.init_system_fonts()
+        FontManager.init_fonts()
 
         self.cfg_keep_exif = tk.BooleanVar(value=True)
         self.cfg_keep_icc = tk.BooleanVar(value=True)
@@ -208,23 +223,32 @@ class ModernHeicApp(ctk.CTk):
         self.create_layout()
         self.bind_shortcuts()
 
+    def init_system_fonts(self):
+        """Tkinter内部の共通フォントも同一フォントファミリに強制統一"""
+        for font_name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
+            try:
+                self.option_add(f"*Font", FONT_FAMILY)
+            except Exception:
+                pass
+
     def create_layout(self):
         top_frame = ctk.CTkFrame(self, height=54, corner_radius=8)
         top_frame.pack(fill="x", padx=15, pady=(15, 10))
 
-        btn_dir = ctk.CTkButton(top_frame, text="フォルダ選択", font=(FONT_FAMILY, 13, "bold"), width=120, height=34, command=self.select_directory)
+        btn_dir = ctk.CTkButton(top_frame, text="フォルダ選択", font=FontManager.BUTTON, width=120, height=34, command=self.select_directory)
         btn_dir.pack(side="left", padx=12, pady=10)
 
-        self.lbl_dir = ctk.CTkLabel(top_frame, text="フォルダが選択されていません", font=(FONT_FAMILY, 13), anchor="w", text_color="#d0d0d0")
+        self.lbl_dir = ctk.CTkLabel(top_frame, text="フォルダが選択されていません", font=FontManager.BODY, anchor="w", text_color="#d0d0d0")
         self.lbl_dir.pack(side="left", fill="x", expand=True, padx=10)
 
-        btn_settings = ctk.CTkButton(top_frame, text="⚙ 設定", font=(FONT_FAMILY, 13), width=75, height=34, fg_color="#455a64", hover_color="#37474f", command=self.open_settings)
+        btn_settings = ctk.CTkButton(top_frame, text="⚙ 設定", font=FontManager.BUTTON, width=75, height=34, fg_color="#455a64", hover_color="#37474f", command=self.open_settings)
         btn_settings.pack(side="right", padx=(5, 12), pady=10)
 
-        btn_reload = ctk.CTkButton(top_frame, text="更新", font=(FONT_FAMILY, 13), width=75, height=34, command=self.reload_data)
+        btn_reload = ctk.CTkButton(top_frame, text="更新", font=FontManager.BUTTON, width=75, height=34, command=self.reload_data)
         btn_reload.pack(side="right", padx=5, pady=10)
 
         self.tabview = ctk.CTkTabview(self, corner_radius=8)
+        self.tabview._segmented_button.configure(font=FontManager.BODY_BOLD)
         self.tabview.pack(fill="both", expand=True, padx=15, pady=(0, 15))
         self.tab_convert = self.tabview.add("変換モード")
         self.tab_compare = self.tabview.add("比較・整理モード")
@@ -246,10 +270,10 @@ class ModernHeicApp(ctk.CTk):
         tool_bar = ctk.CTkFrame(left_frame, fg_color="transparent")
         tool_bar.pack(fill="x", padx=5, pady=6)
 
-        ctk.CTkButton(tool_bar, text="全選択", font=(FONT_FAMILY, 12), width=75, height=28, command=self.select_all_convert).pack(side="left", padx=3)
-        ctk.CTkButton(tool_bar, text="解除", font=(FONT_FAMILY, 12), width=75, height=28, command=self.deselect_all_convert).pack(side="left", padx=3)
+        ctk.CTkButton(tool_bar, text="全選択", font=FontManager.SMALL, width=75, height=28, command=self.select_all_convert).pack(side="left", padx=3)
+        ctk.CTkButton(tool_bar, text="解除", font=FontManager.SMALL, width=75, height=28, command=self.deselect_all_convert).pack(side="left", padx=3)
 
-        btn_test_q = ctk.CTkButton(tool_bar, text="選択画像の品質テスト比較", font=(FONT_FAMILY, 11, "bold"), fg_color="#6a1b9a", hover_color="#4a148c", height=28, command=self.open_quality_tester)
+        btn_test_q = ctk.CTkButton(tool_bar, text="選択画像の品質テスト比較", font=FontManager.SMALL, fg_color="#6a1b9a", hover_color="#4a148c", height=28, command=self.open_quality_tester)
         btn_test_q.pack(side="right", padx=3)
 
         tree_frame = ctk.CTkFrame(left_frame)
@@ -298,8 +322,8 @@ class ModernHeicApp(ctk.CTk):
         preview_header = ctk.CTkFrame(right_frame, fg_color="transparent")
         preview_header.pack(fill="x", padx=15, pady=(10, 4))
 
-        ctk.CTkLabel(preview_header, text="プレビュー (クリックで等倍/全体切替)", font=(FONT_FAMILY, 14, "bold")).pack(side="left")
-        self.lbl_prev_mode = ctk.CTkLabel(preview_header, text="[ 全体表示 ]", font=(FONT_FAMILY, 12), text_color="#29b6f6")
+        ctk.CTkLabel(preview_header, text="プレビュー (クリックで等倍/全体切替)", font=FontManager.SUBTITLE).pack(side="left")
+        self.lbl_prev_mode = ctk.CTkLabel(preview_header, text="[ 全体表示 ]", font=FontManager.BODY, text_color="#29b6f6")
         self.lbl_prev_mode.pack(side="right")
 
         self.preview_convert_canvas = tk.Canvas(right_frame, bg="#141414", highlightthickness=0)
@@ -312,10 +336,10 @@ class ModernHeicApp(ctk.CTk):
 
         q_frame = ctk.CTkFrame(ctrl_frame, fg_color="transparent")
         q_frame.pack(fill="x", padx=15, pady=(10, 4))
-        self.lbl_quality = ctk.CTkLabel(q_frame, text="画質: 85 【 おすすめ (推奨) 】", font=(FONT_FAMILY, 13, "bold"))
+        self.lbl_quality = ctk.CTkLabel(q_frame, text="画質: 85 【 おすすめ (推奨) 】", font=FontManager.SUBTITLE)
         self.lbl_quality.pack(side="left")
 
-        ctk.CTkButton(q_frame, text="おすすめ (85)", font=(FONT_FAMILY, 11, "bold"), width=90, height=26, fg_color="#2e7d32", hover_color="#1b5e20", command=self.set_recommended_quality).pack(side="right", padx=(10, 0))
+        ctk.CTkButton(q_frame, text="おすすめ (85)", font=FontManager.SMALL, width=90, height=26, fg_color="#2e7d32", hover_color="#1b5e20", command=self.set_recommended_quality).pack(side="right", padx=(10, 0))
 
         self.slider_quality = ctk.CTkSlider(q_frame, from_=1, to=100, number_of_steps=99, command=self.update_quality_label)
         self.slider_quality.set(85)
@@ -324,17 +348,17 @@ class ModernHeicApp(ctk.CTk):
         btn_row = ctk.CTkFrame(ctrl_frame, fg_color="transparent")
         btn_row.pack(fill="x", padx=15, pady=(6, 4))
 
-        self.btn_convert_run = ctk.CTkButton(btn_row, text="選択したファイルをHEICに変換", height=38, font=(FONT_FAMILY, 13, "bold"), command=self.start_conversion)
+        self.btn_convert_run = ctk.CTkButton(btn_row, text="選択したファイルをHEICに変換 (並列高速化)", height=38, font=FontManager.BUTTON, command=self.start_conversion)
         self.btn_convert_run.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
-        self.btn_convert_cancel = ctk.CTkButton(btn_row, text="中止", width=80, height=38, font=(FONT_FAMILY, 13, "bold"), fg_color="#555555", hover_color="#333333", state="disabled", command=self.cancel_conversion)
+        self.btn_convert_cancel = ctk.CTkButton(btn_row, text="中止", width=80, height=38, font=FontManager.BUTTON, fg_color="#555555", hover_color="#333333", state="disabled", command=self.cancel_conversion)
         self.btn_convert_cancel.pack(side="right")
 
         self.progress_bar = ctk.CTkProgressBar(ctrl_frame)
         self.progress_bar.set(0)
         self.progress_bar.pack(fill="x", padx=15, pady=(3, 3))
 
-        self.lbl_convert_status = ctk.CTkLabel(ctrl_frame, text="待機中", font=(FONT_FAMILY, 12), text_color="#a0a0a0")
+        self.lbl_convert_status = ctk.CTkLabel(ctrl_frame, text="待機中", font=FontManager.SMALL, text_color="#a0a0a0")
         self.lbl_convert_status.pack(padx=15, pady=(0, 6))
 
     def setup_compare_tab(self):
@@ -343,7 +367,7 @@ class ModernHeicApp(ctk.CTk):
 
         summary_card = ctk.CTkFrame(pane, height=48, fg_color="#202020", corner_radius=6)
         summary_card.pack(fill="x", padx=0, pady=(0, 8))
-        self.lbl_summary = ctk.CTkLabel(summary_card, text="ペア: 0件 | 元合計: 0 MB → HEIC合計: 0 MB (削減率: 0.0%)", font=(FONT_FAMILY, 13, "bold"), text_color="#ffffff")
+        self.lbl_summary = ctk.CTkLabel(summary_card, text="ペア: 0件 | 元合計: 0 MB → HEIC合計: 0 MB (削減率: 0.0%)", font=FontManager.SUBTITLE, text_color="#ffffff")
         self.lbl_summary.pack(side="left", padx=15, pady=10)
 
         body_frame = ctk.CTkFrame(pane, fg_color="transparent")
@@ -378,14 +402,14 @@ class ModernHeicApp(ctk.CTk):
         tool_nav = ctk.CTkFrame(right_frame, height=44, fg_color="transparent")
         tool_nav.pack(fill="x", padx=10, pady=5)
 
-        ctk.CTkButton(tool_nav, text="全体表示 (リセット)", font=(FONT_FAMILY, 12), width=130, height=32, command=self.reset_zoom).pack(side="left", padx=5)
-        self.lbl_zoom = ctk.CTkLabel(tool_nav, text="拡大率: 100%", font=(FONT_FAMILY, 12), text_color="#c0c0c0")
+        ctk.CTkButton(tool_nav, text="全体表示 (リセット)", font=FontManager.BUTTON, width=130, height=32, command=self.reset_zoom).pack(side="left", padx=5)
+        self.lbl_zoom = ctk.CTkLabel(tool_nav, text="拡大率: 100%", font=FontManager.BODY, text_color="#c0c0c0")
         self.lbl_zoom.pack(side="left", padx=12)
 
-        self.btn_del_orig = ctk.CTkButton(tool_nav, text="元画像をゴミ箱へ (Del)", font=(FONT_FAMILY, 12, "bold"), fg_color="#c62828", hover_color="#8e0000", height=32, command=self.delete_original)
+        self.btn_del_orig = ctk.CTkButton(tool_nav, text="元画像をゴミ箱へ (Del)", font=FontManager.BUTTON, fg_color="#c62828", hover_color="#8e0000", height=32, command=self.delete_original)
         self.btn_del_orig.pack(side="right", padx=5)
 
-        self.btn_del_heic = ctk.CTkButton(tool_nav, text="HEICをゴミ箱へ (H)", font=(FONT_FAMILY, 12, "bold"), fg_color="#37474f", hover_color="#212121", height=32, command=self.delete_heic)
+        self.btn_del_heic = ctk.CTkButton(tool_nav, text="HEICをゴミ箱へ (H)", font=FontManager.BUTTON, fg_color="#37474f", hover_color="#212121", height=32, command=self.delete_heic)
         self.btn_del_heic.pack(side="right", padx=5)
 
         viewers_container = ctk.CTkFrame(right_frame, fg_color="transparent")
@@ -393,14 +417,14 @@ class ModernHeicApp(ctk.CTk):
 
         view_l = ctk.CTkFrame(viewers_container)
         view_l.pack(side="left", fill="both", expand=True, padx=(0, 4))
-        self.lbl_view_orig_title = ctk.CTkLabel(view_l, text="元画像 (JPG/PNG)", font=(FONT_FAMILY, 13, "bold"))
+        self.lbl_view_orig_title = ctk.CTkLabel(view_l, text="元画像 (JPG/PNG)", font=FontManager.SUBTITLE)
         self.lbl_view_orig_title.pack(anchor="w", padx=12, pady=(6, 0))
         self.canvas_orig = tk.Canvas(view_l, bg="#0d0d0d", highlightthickness=0)
         self.canvas_orig.pack(fill="both", expand=True, padx=6, pady=6)
 
         view_r = ctk.CTkFrame(viewers_container)
         view_r.pack(side="right", fill="both", expand=True, padx=(4, 0))
-        self.lbl_view_heic_title = ctk.CTkLabel(view_r, text="HEIC", font=(FONT_FAMILY, 13, "bold"))
+        self.lbl_view_heic_title = ctk.CTkLabel(view_r, text="HEIC", font=FontManager.SUBTITLE)
         self.lbl_view_heic_title.pack(anchor="w", padx=12, pady=(6, 0))
         self.canvas_heic = tk.Canvas(view_r, bg="#0d0d0d", highlightthickness=0)
         self.canvas_heic.pack(fill="both", expand=True, padx=6, pady=6)
@@ -502,7 +526,6 @@ class ModernHeicApp(ctk.CTk):
         except Exception:
             return
 
-        # 拡張子の大文字小文字を問わずに完全一致判定
         orig_exts = {".jpg", ".jpeg", ".png"}
         heic_map = {}
         orig_map = {}
@@ -675,53 +698,86 @@ class ModernHeicApp(ctk.CTk):
         self.is_converting = True
         self.cancel_requested = False
         q = int(self.slider_quality.get())
-        threading.Thread(target=self.run_conversion_worker, args=(list(sel), q), daemon=True).start()
+
+        threading.Thread(target=self.run_parallel_conversion, args=(list(sel), q), daemon=True).start()
 
     def cancel_conversion(self):
         if self.is_converting:
             self.cancel_requested = True
             self.lbl_convert_status.configure(text="中断しています...")
 
-    def run_conversion_worker(self, targets, quality):
+    def _convert_single_image(self, filename, quality, keep_exif, keep_icc, overwrite):
+        """1枚の画像をHEIC形式に変換するワーカー関数（マルチスレッドから呼び出される）"""
+        if self.cancel_requested:
+            return False, filename
+
+        in_path = os.path.join(self.target_dir, filename)
+        base = os.path.splitext(filename)[0]
+        out_path = os.path.join(self.target_dir, base + ".heic")
+
+        if os.path.exists(out_path) and not overwrite:
+            return True, filename
+
+        try:
+            with Image.open(in_path) as img:
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
+
+                save_kwargs = {
+                    "quality": quality,
+                    "subsampling": "4:2:0"
+                }
+
+                if keep_exif:
+                    exif = img.info.get("exif")
+                    if exif:
+                        save_kwargs["exif"] = exif
+
+                if keep_icc:
+                    icc = img.info.get("icc_profile")
+                    if icc:
+                        save_kwargs["icc_profile"] = icc
+
+                img.save(out_path, "HEIF", **save_kwargs)
+            return True, filename
+        except Exception as e:
+            print(f"Error converting {filename}: {e}", file=sys.stderr)
+            return False, filename
+
+    def run_parallel_conversion(self, targets, quality):
+        """CPUコア数を活かした完全並列HEICエンコード処理"""
         total = len(targets)
         success = 0
+        completed = 0
 
         keep_exif = self.cfg_keep_exif.get()
         keep_icc = self.cfg_keep_icc.get()
         overwrite = self.cfg_overwrite.get()
 
-        for i, filename in enumerate(targets):
-            if self.cancel_requested:
-                break
+        # 論理CPUコア数に応じた並列ワーカー数（最大8）
+        max_workers = min(os.cpu_count() or 4, 8)
 
-            self.lbl_convert_status.configure(text=f"変換中 ({i+1}/{total}): {filename}")
-            self.progress_bar.set(i / total)
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_file = {
+                executor.submit(
+                    self._convert_single_image,
+                    fn, quality, keep_exif, keep_icc, overwrite
+                ): fn for fn in targets
+            }
 
-            in_path = os.path.join(self.target_dir, filename)
-            base = os.path.splitext(filename)[0]
-            out_path = os.path.join(self.target_dir, base + ".heic")
+            for future in as_completed(future_to_file):
+                if self.cancel_requested:
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    break
 
-            if os.path.exists(out_path) and not overwrite:
-                continue
+                ok, fn = future.result()
+                completed += 1
+                if ok:
+                    success += 1
 
-            try:
-                with Image.open(in_path) as img:
-                    save_kwargs = {"quality": quality}
-
-                    if keep_exif:
-                        exif = img.info.get("exif")
-                        if exif:
-                            save_kwargs["exif"] = exif
-
-                    if keep_icc:
-                        icc = img.info.get("icc_profile")
-                        if icc:
-                            save_kwargs["icc_profile"] = icc
-
-                    img.save(out_path, "HEIF", **save_kwargs)
-                success += 1
-            except Exception as e:
-                print(f"Error converting {filename}: {e}", file=sys.stderr)
+                prog = completed / total
+                self.progress_bar.set(prog)
+                self.lbl_convert_status.configure(text=f"並列変換中 ({completed}/{total}): {fn}")
 
         self.is_converting = False
         self.btn_convert_run.configure(state="normal")
@@ -731,7 +787,7 @@ class ModernHeicApp(ctk.CTk):
             self.lbl_convert_status.configure(text=f"中断完了: {success}/{total} 件を変換しました")
         else:
             self.progress_bar.set(1.0)
-            self.lbl_convert_status.configure(text=f"完了: {success}/{total} 件を変換しました")
+            self.lbl_convert_status.configure(text=f"完了: {success}/{total} 件を変換しました (並列スレッド数: {max_workers})")
 
         self.after(0, self.reload_data)
 
