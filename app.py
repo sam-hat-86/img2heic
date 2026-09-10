@@ -20,21 +20,179 @@ ctk.set_default_color_theme("blue")
 
 FONT_FAMILY = "Noto Sans CJK JP"
 
+class QualityTestDialog(ctk.CTkToplevel):
+    def __init__(self, parent, target_file):
+        super().__init__(parent)
+        self.parent = parent
+        self.target_file = target_file
+        self.title(f"品質テスト比較 - {target_file}")
+        self.geometry("900x650")
+        self.minsize(800, 550)
+        self.transient(parent)
+
+        self.input_path = os.path.join(parent.target_dir, target_file)
+        self.test_qualities = [70, 80, 85, 90]
+        self.test_results = {}
+        self.selected_q = 85
+
+        self.create_layout()
+        threading.Thread(target=self.generate_test_samples, daemon=True).start()
+
+    def create_layout(self):
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.pack(fill="x", padx=15, pady=10)
+        ctk.CTkLabel(top, text="画質レベルを切り替えて容量と劣化度合いを比較できます", font=(FONT_FAMILY, 12)).pack(side="left")
+
+        self.seg_btn = ctk.CTkSegmentedButton(top, values=[f"Q{q}" for q in self.test_qualities], command=self.on_quality_change)
+        self.seg_btn.set("Q85")
+        self.seg_btn.pack(side="right")
+
+        self.lbl_info = ctk.CTkLabel(self, text="テスト変換中...", font=(FONT_FAMILY, 13, "bold"), text_color="#29b6f6")
+        self.lbl_info.pack(pady=(0, 5))
+
+        view_container = ctk.CTkFrame(self, fg_color="transparent")
+        view_container.pack(fill="both", expand=True, padx=10, pady=5)
+
+        v_left = ctk.CTkFrame(view_container)
+        v_left.pack(side="left", fill="both", expand=True, padx=(0, 4))
+        ctk.CTkLabel(v_left, text="元画像", font=(FONT_FAMILY, 12, "bold")).pack(pady=4)
+        self.canvas_l = tk.Canvas(v_left, bg="#111111", highlightthickness=0)
+        self.canvas_l.pack(fill="both", expand=True, padx=5, pady=5)
+
+        v_right = ctk.CTkFrame(view_container)
+        v_right.pack(side="right", fill="both", expand=True, padx=(4, 0))
+        self.lbl_r_title = ctk.CTkLabel(v_right, text="HEIC (テスト)", font=(FONT_FAMILY, 12, "bold"))
+        self.lbl_r_title.pack(pady=4)
+        self.canvas_r = tk.Canvas(v_right, bg="#111111", highlightthickness=0)
+        self.canvas_r.pack(fill="both", expand=True, padx=5, pady=5)
+
+        bottom = ctk.CTkFrame(self, height=45, fg_color="transparent")
+        bottom.pack(fill="x", padx=15, pady=10)
+        ctk.CTkButton(bottom, text="この画質を採用して閉じる", font=(FONT_FAMILY, 12, "bold"), fg_color="#2e7d32", command=self.apply_and_close).pack(side="right")
+
+    def generate_test_samples(self):
+        try:
+            with Image.open(self.input_path) as img:
+                orig_img = ImageOps.exif_transpose(img).convert("RGB")
+                exif = img.info.get("exif")
+                icc = img.info.get("icc_profile")
+
+            orig_size = os.path.getsize(self.input_path)
+            self.orig_img = orig_img
+            self.orig_size = orig_size
+
+            for q in self.test_qualities:
+                temp_path = os.path.join(self.parent.target_dir, f".temp_test_q{q}.heic")
+                save_args = {"quality": q}
+                if exif: save_args["exif"] = exif
+                if icc: save_args["icc_profile"] = icc
+                orig_img.save(temp_path, "HEIF", **save_args)
+
+                heic_size = os.path.getsize(temp_path)
+                with Image.open(temp_path) as h_img:
+                    self.test_results[q] = {
+                        "img": h_img.copy().convert("RGB"),
+                        "size": heic_size,
+                        "ratio": ((heic_size - orig_size) / orig_size) * 100
+                    }
+                try: os.remove(temp_path)
+                except Exception: pass
+
+            self.after(0, self.update_view)
+        except Exception as e:
+            self.lbl_info.configure(text=f"エラー: {e}", text_color="#ef5350")
+
+    def on_quality_change(self, val):
+        self.selected_q = int(val.replace("Q", ""))
+        self.update_view()
+
+    def update_view(self):
+        if self.selected_q not in self.test_results:
+            return
+        data = self.test_results[self.selected_q]
+        diff_str = f"{data['ratio']:+.1f}%"
+        self.lbl_info.configure(
+            text=f"元容量: {self.parent.format_size(self.orig_size)} → Q{self.selected_q} HEIC: {self.parent.format_size(data['size'])} ({diff_str})",
+            text_color="#ffffff"
+        )
+        self.lbl_r_title.configure(text=f"HEIC (Quality: {self.selected_q})")
+
+        cw = self.canvas_l.winfo_width()
+        ch = self.canvas_l.winfo_height()
+        if cw < 10 or ch < 10:
+            self.after(50, self.update_view)
+            return
+
+        scale = min(cw / self.orig_img.width, ch / self.orig_img.height)
+        dw = int(self.orig_img.width * scale)
+        dh = int(self.orig_img.height * scale)
+
+        img_l = self.orig_img.resize((dw, dh), Image.Resampling.BILINEAR)
+        img_r = data["img"].resize((dw, dh), Image.Resampling.BILINEAR)
+
+        self.tk_l = ImageTk.PhotoImage(img_l)
+        self.tk_r = ImageTk.PhotoImage(img_r)
+
+        self.canvas_l.delete("all")
+        self.canvas_l.create_image(cw // 2, ch // 2, image=self.tk_l, anchor="center")
+        self.canvas_r.delete("all")
+        self.canvas_r.create_image(cw // 2, ch // 2, image=self.tk_r, anchor="center")
+
+    def apply_and_close(self):
+        self.parent.slider_quality.set(self.selected_q)
+        self.parent.update_quality_label(self.selected_q)
+        self.destroy()
+
+class SettingsDialog(ctk.CTkToplevel):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.parent = parent
+        self.title("設定")
+        self.geometry("380x280")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        ctk.CTkLabel(self, text="変換設定", font=(FONT_FAMILY, 15, "bold")).pack(anchor="w", padx=20, pady=(15, 10))
+
+        self.chk_exif = ctk.CTkCheckBox(self, text="Exifメタデータを保持する (日時/位置/端末等)", font=(FONT_FAMILY, 12), variable=parent.cfg_keep_exif)
+        self.chk_exif.pack(anchor="w", padx=25, pady=8)
+
+        self.chk_icc = ctk.CTkCheckBox(self, text="カラープロファイル (ICC) を保持する", font=(FONT_FAMILY, 12), variable=parent.cfg_keep_icc)
+        self.chk_icc.pack(anchor="w", padx=25, pady=8)
+
+        self.chk_overwrite = ctk.CTkCheckBox(self, text="既存の同名HEICファイルを上書きする", font=(FONT_FAMILY, 12), variable=parent.cfg_overwrite)
+        self.chk_overwrite.pack(anchor="w", padx=25, pady=8)
+
+        btn_close = ctk.CTkButton(self, text="閉じる", width=100, font=(FONT_FAMILY, 12, "bold"), command=self.destroy)
+        btn_close.pack(pady=20)
+
 class ModernHeicApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("HEIC Studio - Convert & Compare")
-        self.geometry("1240x840")
-        self.minsize(1000, 700)
+        self.geometry("1280x860")
+        self.minsize(1020, 720)
 
         try:
             self.tk.call('tk', 'scaling', 1.25)
         except Exception:
             pass
 
+        self.cfg_keep_exif = tk.BooleanVar(value=True)
+        self.cfg_keep_icc = tk.BooleanVar(value=True)
+        self.cfg_overwrite = tk.BooleanVar(value=False)
+
         self.target_dir = ""
         self.convert_file_list = []
         self.compare_pairs = []
+
+        self.preview_convert_raw = None
+        self.preview_convert_zoomed = False
+        self.prev_pan_x = 0
+        self.prev_pan_y = 0
+        self.prev_drag_x = 0
+        self.prev_drag_y = 0
 
         self.zoom_scale = 1.0
         self.pan_x = 0
@@ -60,8 +218,11 @@ class ModernHeicApp(ctk.CTk):
         self.lbl_dir = ctk.CTkLabel(top_frame, text="フォルダが選択されていません", font=(FONT_FAMILY, 13), anchor="w", text_color="#d0d0d0")
         self.lbl_dir.pack(side="left", fill="x", expand=True, padx=10)
 
-        btn_reload = ctk.CTkButton(top_frame, text="更新", font=(FONT_FAMILY, 13), width=80, height=34, command=self.reload_data)
-        btn_reload.pack(side="right", padx=12, pady=10)
+        btn_settings = ctk.CTkButton(top_frame, text="⚙ 設定", font=(FONT_FAMILY, 13), width=75, height=34, fg_color="#455a64", hover_color="#37474f", command=self.open_settings)
+        btn_settings.pack(side="right", padx=(5, 12), pady=10)
+
+        btn_reload = ctk.CTkButton(top_frame, text="更新", font=(FONT_FAMILY, 13), width=75, height=34, command=self.reload_data)
+        btn_reload.pack(side="right", padx=5, pady=10)
 
         self.tabview = ctk.CTkTabview(self, corner_radius=8)
         self.tabview.pack(fill="both", expand=True, padx=15, pady=(0, 15))
@@ -71,11 +232,14 @@ class ModernHeicApp(ctk.CTk):
         self.setup_convert_tab()
         self.setup_compare_tab()
 
+    def open_settings(self):
+        SettingsDialog(self)
+
     def setup_convert_tab(self):
         pane = ctk.CTkFrame(self.tab_convert, fg_color="transparent")
         pane.pack(fill="both", expand=True, padx=5, pady=5)
 
-        left_frame = ctk.CTkFrame(pane, width=480)
+        left_frame = ctk.CTkFrame(pane, width=540)
         left_frame.pack(side="left", fill="both", padx=(0, 10), pady=0)
         left_frame.pack_propagate(False)
 
@@ -84,6 +248,9 @@ class ModernHeicApp(ctk.CTk):
 
         ctk.CTkButton(tool_bar, text="全選択", font=(FONT_FAMILY, 12), width=75, height=28, command=self.select_all_convert).pack(side="left", padx=3)
         ctk.CTkButton(tool_bar, text="解除", font=(FONT_FAMILY, 12), width=75, height=28, command=self.deselect_all_convert).pack(side="left", padx=3)
+
+        btn_test_q = ctk.CTkButton(tool_bar, text="選択画像の品質テスト比較", font=(FONT_FAMILY, 11, "bold"), fg_color="#6a1b9a", hover_color="#4a148c", height=28, command=self.open_quality_tester)
+        btn_test_q.pack(side="right", padx=3)
 
         tree_frame = ctk.CTkFrame(left_frame)
         tree_frame.pack(fill="both", expand=True, padx=5, pady=5)
@@ -109,11 +276,15 @@ class ModernHeicApp(ctk.CTk):
             padding=(5, 5)
         )
 
-        self.tree_convert = ttk.Treeview(tree_frame, columns=("name", "date"), show="headings", selectmode="extended")
+        self.tree_convert = ttk.Treeview(tree_frame, columns=("name", "orig_size", "heic_size", "ratio"), show="headings", selectmode="extended")
         self.tree_convert.heading("name", text="ファイル名")
-        self.tree_convert.heading("date", text="更新日時")
-        self.tree_convert.column("name", width=270)
-        self.tree_convert.column("date", width=160)
+        self.tree_convert.heading("orig_size", text="元サイズ")
+        self.tree_convert.heading("heic_size", text="HEIC")
+        self.tree_convert.heading("ratio", text="削減率")
+        self.tree_convert.column("name", width=220)
+        self.tree_convert.column("orig_size", width=85)
+        self.tree_convert.column("heic_size", width=85)
+        self.tree_convert.column("ratio", width=80)
 
         sb_convert = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree_convert.yview)
         self.tree_convert.configure(yscrollcommand=sb_convert.set)
@@ -124,9 +295,17 @@ class ModernHeicApp(ctk.CTk):
         right_frame = ctk.CTkFrame(pane)
         right_frame.pack(side="right", fill="both", expand=True, pady=0)
 
-        ctk.CTkLabel(right_frame, text="選択中プレビュー", font=(FONT_FAMILY, 15, "bold")).pack(anchor="w", padx=15, pady=(12, 6))
-        self.preview_convert_canvas = tk.Canvas(right_frame, bg="#181818", highlightthickness=0)
+        preview_header = ctk.CTkFrame(right_frame, fg_color="transparent")
+        preview_header.pack(fill="x", padx=15, pady=(10, 4))
+
+        ctk.CTkLabel(preview_header, text="プレビュー (クリックで等倍/全体切替)", font=(FONT_FAMILY, 14, "bold")).pack(side="left")
+        self.lbl_prev_mode = ctk.CTkLabel(preview_header, text="[ 全体表示 ]", font=(FONT_FAMILY, 12), text_color="#29b6f6")
+        self.lbl_prev_mode.pack(side="right")
+
+        self.preview_convert_canvas = tk.Canvas(right_frame, bg="#141414", highlightthickness=0)
         self.preview_convert_canvas.pack(fill="both", expand=True, padx=15, pady=5)
+        self.preview_convert_canvas.bind("<Button-1>", self.on_preview_convert_click)
+        self.preview_convert_canvas.bind("<B1-Motion>", self.on_preview_convert_drag)
 
         ctrl_frame = ctk.CTkFrame(right_frame, height=140)
         ctrl_frame.pack(fill="x", padx=15, pady=(8, 15))
@@ -170,7 +349,7 @@ class ModernHeicApp(ctk.CTk):
         body_frame = ctk.CTkFrame(pane, fg_color="transparent")
         body_frame.pack(fill="both", expand=True)
 
-        left_frame = ctk.CTkFrame(body_frame, width=450)
+        left_frame = ctk.CTkFrame(body_frame, width=470)
         left_frame.pack(side="left", fill="both", padx=(0, 10))
         left_frame.pack_propagate(False)
 
@@ -182,10 +361,10 @@ class ModernHeicApp(ctk.CTk):
         self.tree_compare.heading("orig_size", text="元容量")
         self.tree_compare.heading("heic_size", text="HEIC")
         self.tree_compare.heading("ratio", text="削減率")
-        self.tree_compare.column("name", width=160)
-        self.tree_compare.column("orig_size", width=80)
-        self.tree_compare.column("heic_size", width=80)
-        self.tree_compare.column("ratio", width=70)
+        self.tree_compare.column("name", width=170)
+        self.tree_compare.column("orig_size", width=85)
+        self.tree_compare.column("heic_size", width=85)
+        self.tree_compare.column("ratio", width=75)
 
         sb_compare = ttk.Scrollbar(tree_frame2, orient="vertical", command=self.tree_compare.yview)
         self.tree_compare.configure(yscrollcommand=sb_compare.set)
@@ -283,15 +462,35 @@ class ModernHeicApp(ctk.CTk):
             return
 
         for f in files:
-            ext = os.path.splitext(f)[1].lower()
-            if ext in valid_exts:
-                path = os.path.join(self.target_dir, f)
-                try:
-                    mtime = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M")
-                except Exception:
-                    mtime = "-"
+            name, ext = os.path.splitext(f)
+            if ext.lower() in valid_exts:
+                p_orig = os.path.join(self.target_dir, f)
+                s_orig = os.path.getsize(p_orig)
+
+                heic_candidates = [f"{name}.heic", f"{name}.HEIC"]
+                p_heic = None
+                for c in heic_candidates:
+                    cand_path = os.path.join(self.target_dir, c)
+                    if os.path.exists(cand_path):
+                        p_heic = cand_path
+                        break
+
+                if p_heic:
+                    s_heic = os.path.getsize(p_heic)
+                    heic_str = self.format_size(s_heic)
+                    ratio = ((s_heic - s_orig) / s_orig) * 100 if s_orig > 0 else 0
+                    ratio_str = f"{ratio:+.1f}%"
+                else:
+                    heic_str = "-"
+                    ratio_str = "-"
+
                 self.convert_file_list.append(f)
-                self.tree_convert.insert("", "end", iid=f, values=(f, mtime))
+                self.tree_convert.insert("", "end", iid=f, values=(
+                    f,
+                    self.format_size(s_orig),
+                    heic_str,
+                    ratio_str
+                ))
 
     def scan_compare_pairs(self):
         for item in self.tree_compare.get_children():
@@ -303,24 +502,29 @@ class ModernHeicApp(ctk.CTk):
         except Exception:
             return
 
-        base_map = {}
+        # 拡張子の大文字小文字を問わずに完全一致判定
+        orig_exts = {".jpg", ".jpeg", ".png"}
+        heic_map = {}
+        orig_map = {}
+
         for f in files:
             base, ext = os.path.splitext(f)
-            ext = ext.lower()
-            if ext not in base_map:
-                base_map[base] = {}
-            base_map[base][ext] = f
+            ext_l = ext.lower()
+            if ext_l == ".heic":
+                heic_map[base.lower()] = f
+            elif ext_l in orig_exts:
+                orig_map[base.lower()] = f
 
         total_orig_bytes = 0
         total_heic_bytes = 0
         pair_count = 0
 
-        for base, exts in sorted(base_map.items()):
-            heic_file = exts.get(".heic")
-            orig_file = exts.get(".jpg") or exts.get(".jpeg") or exts.get(".png")
-
-            if orig_file and heic_file:
+        for base_key in sorted(orig_map.keys()):
+            if base_key in heic_map:
+                orig_file = orig_map[base_key]
+                heic_file = heic_map[base_key]
                 pair_count += 1
+
                 p_orig = os.path.join(self.target_dir, orig_file)
                 p_heic = os.path.join(self.target_dir, heic_file)
 
@@ -333,7 +537,7 @@ class ModernHeicApp(ctk.CTk):
                 ratio_str = f"{ratio:+.1f}%"
 
                 self.compare_pairs.append({
-                    "base": base,
+                    "base": base_key,
                     "orig_file": orig_file,
                     "heic_file": heic_file,
                     "orig_size": s_orig,
@@ -341,8 +545,8 @@ class ModernHeicApp(ctk.CTk):
                     "ratio_str": ratio_str
                 })
 
-                self.tree_compare.insert("", "end", iid=base, values=(
-                    base,
+                self.tree_compare.insert("", "end", iid=base_key, values=(
+                    orig_file,
                     self.format_size(s_orig),
                     self.format_size(s_heic),
                     ratio_str
@@ -369,28 +573,96 @@ class ModernHeicApp(ctk.CTk):
     def deselect_all_convert(self):
         self.tree_convert.selection_set()
 
+    def open_quality_tester(self):
+        sel = self.tree_convert.selection()
+        if not sel:
+            messagebox.showwarning("案内", "テスト比較したい画像をリストから1件選択してください。")
+            return
+        target = sel[0]
+        QualityTestDialog(self, target)
+
     def on_convert_list_select(self, event):
         sel = self.tree_convert.selection()
         if not sel:
             return
         f = sel[0]
         path = os.path.join(self.target_dir, f)
-        self.display_convert_preview(path)
+        self.load_convert_preview(path)
 
-    def display_convert_preview(self, path):
+    def load_convert_preview(self, path):
         try:
             with Image.open(path) as img:
-                img = ImageOps.exif_transpose(img)
-                w = self.preview_convert_canvas.winfo_width()
-                h = self.preview_convert_canvas.winfo_height()
-                if w < 10: w = 300
-                if h < 10: h = 300
-                img.thumbnail((w, h), Image.Resampling.BILINEAR)
-                self.tk_convert_preview = ImageTk.PhotoImage(img)
-                self.preview_convert_canvas.delete("all")
-                self.preview_convert_canvas.create_image(w // 2, h // 2, image=self.tk_convert_preview, anchor="center")
+                self.preview_convert_raw = ImageOps.exif_transpose(img).convert("RGB")
+            self.preview_convert_zoomed = False
+            self.prev_pan_x = 0
+            self.prev_pan_y = 0
+            self.lbl_prev_mode.configure(text="[ 全体表示 ]")
+            self.render_convert_preview()
         except Exception:
+            self.preview_convert_raw = None
             self.preview_convert_canvas.delete("all")
+
+    def on_preview_convert_click(self, event):
+        if self.preview_convert_raw is None:
+            return
+        self.preview_convert_zoomed = not self.preview_convert_zoomed
+        self.prev_pan_x = 0
+        self.prev_pan_y = 0
+        self.prev_drag_x = event.x
+        self.prev_drag_y = event.y
+        self.lbl_prev_mode.configure(text="[ 等倍表示 (ドラッグ移動可) ]" if self.preview_convert_zoomed else "[ 全体表示 ]")
+        self.render_convert_preview()
+
+    def on_preview_convert_drag(self, event):
+        if not self.preview_convert_zoomed or self.preview_convert_raw is None:
+            return
+        dx = event.x - self.prev_drag_x
+        dy = event.y - self.prev_drag_y
+        self.prev_drag_x = event.x
+        self.prev_drag_y = event.y
+        self.prev_pan_x += dx
+        self.prev_pan_y += dy
+        self.render_convert_preview()
+
+    def render_convert_preview(self):
+        if self.preview_convert_raw is None:
+            return
+
+        cw = self.preview_convert_canvas.winfo_width()
+        ch = self.preview_convert_canvas.winfo_height()
+        if cw < 10 or ch < 10:
+            return
+
+        img_w, img_h = self.preview_convert_raw.size
+
+        if not self.preview_convert_zoomed:
+            scale = min(cw / img_w, ch / img_h)
+            disp_w = max(1, int(img_w * scale))
+            disp_h = max(1, int(img_h * scale))
+
+            disp_img = self.preview_convert_raw.resize((disp_w, disp_h), Image.Resampling.BILINEAR)
+            self.tk_convert_preview = ImageTk.PhotoImage(disp_img)
+            self.preview_convert_canvas.delete("all")
+            self.preview_convert_canvas.create_image(cw // 2, ch // 2, image=self.tk_convert_preview, anchor="center")
+        else:
+            center_x = cw // 2 + self.prev_pan_x
+            center_y = ch // 2 + self.prev_pan_y
+
+            crop_l = int((cw // 2 - center_x))
+            crop_t = int((ch // 2 - center_y))
+            crop_r = crop_l + cw
+            crop_b = crop_t + ch
+
+            crop_l_clamped = max(0, min(img_w, crop_l))
+            crop_t_clamped = max(0, min(img_h, crop_t))
+            crop_r_clamped = max(0, min(img_w, crop_r))
+            crop_b_clamped = max(0, min(img_h, crop_b))
+
+            if crop_r_clamped > crop_l_clamped and crop_b_clamped > crop_t_clamped:
+                cropped = self.preview_convert_raw.crop((crop_l_clamped, crop_t_clamped, crop_r_clamped, crop_b_clamped))
+                self.tk_convert_preview = ImageTk.PhotoImage(cropped)
+                self.preview_convert_canvas.delete("all")
+                self.preview_convert_canvas.create_image(crop_l_clamped + center_x, crop_t_clamped + center_y, image=self.tk_convert_preview, anchor="center")
 
     def start_conversion(self):
         sel = self.tree_convert.selection()
@@ -414,6 +686,10 @@ class ModernHeicApp(ctk.CTk):
         total = len(targets)
         success = 0
 
+        keep_exif = self.cfg_keep_exif.get()
+        keep_icc = self.cfg_keep_icc.get()
+        overwrite = self.cfg_overwrite.get()
+
         for i, filename in enumerate(targets):
             if self.cancel_requested:
                 break
@@ -425,16 +701,22 @@ class ModernHeicApp(ctk.CTk):
             base = os.path.splitext(filename)[0]
             out_path = os.path.join(self.target_dir, base + ".heic")
 
+            if os.path.exists(out_path) and not overwrite:
+                continue
+
             try:
                 with Image.open(in_path) as img:
-                    exif = img.info.get("exif")
-                    icc = img.info.get("icc_profile")
-
                     save_kwargs = {"quality": quality}
-                    if exif:
-                        save_kwargs["exif"] = exif
-                    if icc:
-                        save_kwargs["icc_profile"] = icc
+
+                    if keep_exif:
+                        exif = img.info.get("exif")
+                        if exif:
+                            save_kwargs["exif"] = exif
+
+                    if keep_icc:
+                        icc = img.info.get("icc_profile")
+                        if icc:
+                            save_kwargs["icc_profile"] = icc
 
                     img.save(out_path, "HEIF", **save_kwargs)
                 success += 1
